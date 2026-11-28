@@ -13,9 +13,10 @@ jobs:
       REPO_DEPLOY_SSH_KEY: ${{ secrets.REPO_DEPLOY_SSH_KEY }}
     steps:
       - run: mkdir src
-      - uses: actions/checkout@v2
+      - uses: actions/checkout@v4
         with:
           fetch-depth: 100
+          lfs: true
           path: 'src'
       - name: run deploy
         shell: bash
