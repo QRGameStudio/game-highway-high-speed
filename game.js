@@ -507,11 +507,14 @@ async function initGame() {
 
     GAME = new GEG(canvas);
     GAME.policeSirenActive = false;
+    GAME.draggingEnabled = false;
     GAME.addObject = (obj) => {
         if (obj) obj.game = GAME;
         return obj;
     };
     GAME.res = { w: CONSTANTS.SCREEN_WIDTH, h: CONSTANTS.SCREEN_HEIGHT };
+    canvas.style.width = '';
+    canvas.style.height = '';
     GAME.registerKeyboard(document.body);
 
     // Window bindings for live debugging and automated E2E testing
@@ -561,6 +564,53 @@ async function initGame() {
     // Touchpad Steering Wheel and Road Touchscreen Direct Mover
     let touchpadDragging = false;
     let roadTouchActive = false;
+    let steeringTouchId = null;
+
+    /**
+     * Computes the rendered content box of the canvas under CSS object-fit: contain.
+     *
+     * @returns {{left: number, top: number, width: number, height: number}}
+     */
+    function getRenderedCanvasRect() {
+        const rect = canvas.getBoundingClientRect();
+        if (!rect.width || !rect.height || !GAME.w || !GAME.h) {
+            return rect;
+        }
+        const targetAspect = GAME.w / GAME.h;
+        const rectAspect = rect.width / rect.height;
+        let renderW = rect.width;
+        let renderH = rect.height;
+        let offsetX = 0;
+        let offsetY = 0;
+        if (rectAspect > targetAspect) {
+            renderW = rect.height * targetAspect;
+            offsetX = (rect.width - renderW) / 2;
+        } else if (rectAspect < targetAspect) {
+            renderH = rect.width / targetAspect;
+            offsetY = (rect.height - renderH) / 2;
+        }
+        return {
+            left: rect.left + offsetX,
+            top: rect.top + offsetY,
+            width: renderW,
+            height: renderH
+        };
+    }
+
+    /**
+     * Converts viewport client coordinates into scaled canvas game coordinates.
+     *
+     * @param {number} clientX
+     * @param {number} clientY
+     * @returns {CanvasPointerCoords}
+     */
+    function clientToGameCoords(clientX, clientY) {
+        const rect = getRenderedCanvasRect();
+        return {
+            x: (clientX - rect.left) * (GAME.w / rect.width),
+            y: (clientY - rect.top) * (GAME.h / rect.height)
+        };
+    }
 
     /**
      * Converts a mouse or touch event into scaled canvas coordinates.
@@ -569,16 +619,43 @@ async function initGame() {
      * @returns {CanvasPointerCoords} Scaled coordinates.
      */
     function getCoords(e) {
-        const rect = canvas.getBoundingClientRect();
-        const clientX = e.touches ? e.touches[0].clientX : e.clientX;
-        const clientY = e.touches ? e.touches[0].clientY : e.clientY;
-        return {
-            x: (clientX - rect.left) * (GAME.w / rect.width),
-            y: (clientY - rect.top) * (GAME.h / rect.height)
-        };
+        const touch = (e.changedTouches && e.changedTouches[0]) || (e.touches && e.touches[0]);
+        const clientX = touch ? touch.clientX : e.clientX;
+        const clientY = touch ? touch.clientY : e.clientY;
+        return clientToGameCoords(clientX, clientY);
     }
 
-    let lastPowerTriggerTime = 0;
+    // Override GEngine.__onClick so menu, fullscreen, and gameplay clicks respect object-fit: contain offsets
+    GAME.__onClick = function(event, pos = null) {
+        const raw = pos || this.__getEventPos(event);
+        const scaled = clientToGameCoords(raw.x, raw.y);
+        const x = scaled.x - this.__cameraOffset.x;
+        const y = scaled.y - this.__cameraOffset.y;
+
+        const clickedObjects = new Set();
+        if (this.clickableObjects && this.clickableObjects.size) {
+            const clickObject = this.createObject(x, y);
+            clickObject.w = clickObject.h = 1;
+            this.clickableObjects.forEach(o => {
+                if (o.isVisible && o.distanceTo({ x, y }) < o.r) {
+                    clickedObjects.add(o);
+                }
+            });
+            clickObject.die();
+        }
+
+        let clickHandled = false;
+        for (const obj of clickedObjects) {
+            if (clickHandled) break;
+            clickHandled = !!obj.onclick(x, y, clickedObjects);
+        }
+
+        if (!clickHandled) {
+            this.onClick(Math.round(x), Math.round(y), clickedObjects);
+        }
+    };
+
+    let skipNextClickPower = false;
 
     /**
      * Triggers power button corresponding to coordinates if within left power rail.
@@ -595,11 +672,7 @@ async function initGame() {
      */
     function triggerPowerAt(x, y) {
         if (CURRENT_SCENE !== SCENE.GAME && CURRENT_SCENE !== SCENE.TUTORIAL) return false;
-        if (x > 105) return false;
-
-        const now = Date.now();
-        if (now - lastPowerTriggerTime < 120) return true;
-        lastPowerTriggerTime = now;
+        if (x < 0 || x > 105 || y < 0 || y > (GAME.h || CONSTANTS.SCREEN_HEIGHT)) return false;
 
         if (y < 120 || Math.hypot(x - 50, y - 64) <= 48) {
             handlePowerTrigger('shield');
@@ -620,19 +693,28 @@ async function initGame() {
     }
 
     /**
-     * Handles pointer down interaction on the game canvas.
+     * Checks if a pointer coordinate hits the dashboard steering wheel area.
      *
-     * @param {MouseEvent | TouchEvent} e - Pointer down event.
-     * @returns {void}
+     * @param {number} x
+     * @param {number} y
+     * @returns {boolean}
      */
-    const onPointerDown = (e) => {
-        if (CURRENT_SCENE !== SCENE.GAME && CURRENT_SCENE !== SCENE.TUTORIAL) return;
-        const pos = getCoords(e);
+    function isInsideSteeringWheel(x, y) {
+        return Math.hypot(x - 850, y - 416) <= 78 || Math.hypot(x - 842, y - 500) <= 55;
+    }
 
+    /**
+     * Processes a single pointer press in scaled game coordinates.
+     *
+     * @param {CanvasPointerCoords} pos
+     * @param {number|null} touchId
+     * @returns {boolean} True if handled as an immediate action (powerup, cheat, or teleport)
+     */
+    function handleSinglePointerDown(pos, touchId = null) {
         // Power buttons click/touch check on left rail (x <= 105)
         if (triggerPowerAt(pos.x, pos.y)) {
-            e.preventDefault?.();
-            return;
+            skipNextClickPower = true;
+            return true;
         }
 
         // Explosive Touch cheat: immediately detonates touched vehicles (obj_crashable event 6)
@@ -643,7 +725,7 @@ async function initGame() {
                     car.crash?.(0, 0);
                     if (typeof MUSIC !== 'undefined' && MUSIC.cache) MUSIC.play('explosion');
                     shakeCamera(15, 8);
-                    return;
+                    return true;
                 }
             }
         }
@@ -658,19 +740,46 @@ async function initGame() {
                 PLAYER.teleportFlash();
                 if (typeof MUSIC !== 'undefined' && MUSIC.cache) MUSIC.play('teleport');
             }
-            e.preventDefault?.();
-            return;
+            return true;
         }
 
-        const wheelCenterX = 690 + (GAME.w - 690 - 10) / 2 - 10;
-        const wheelCenterY = 500;
-        const distToWheel = Math.hypot(pos.x - wheelCenterX, pos.y - wheelCenterY);
-
-        if (distToWheel <= 55) {
+        if (isInsideSteeringWheel(pos.x, pos.y)) {
             touchpadDragging = true;
+            steeringTouchId = touchId;
             if (HUD_CONTROLLER) HUD_CONTROLLER.touchpadActive = true;
         } else if (pos.x >= CONSTANTS.ROAD_LEFT_BORDER && pos.x <= CONSTANTS.ROAD_RIGHT_BORDER) {
             roadTouchActive = true;
+            steeringTouchId = touchId;
+        }
+        return false;
+    }
+
+    /**
+     * Handles pointer down interaction on the game canvas.
+     *
+     * @param {MouseEvent | TouchEvent} e - Pointer down event.
+     * @returns {void}
+     */
+    const onPointerDown = (e) => {
+        if (CURRENT_SCENE !== SCENE.GAME && CURRENT_SCENE !== SCENE.TUTORIAL) return;
+
+        if (e.changedTouches && e.changedTouches.length > 0) {
+            let handledAction = false;
+            for (const touch of Array.from(e.changedTouches)) {
+                const pos = clientToGameCoords(touch.clientX, touch.clientY);
+                if (handleSinglePointerDown(pos, touch.identifier)) {
+                    handledAction = true;
+                }
+            }
+            if (handledAction) {
+                e.preventDefault?.();
+            }
+            return;
+        }
+
+        const pos = getCoords(e);
+        if (handleSinglePointerDown(pos, null)) {
+            e.preventDefault?.();
         }
     };
 
@@ -684,10 +793,21 @@ async function initGame() {
         if (CURRENT_SCENE !== SCENE.GAME && CURRENT_SCENE !== SCENE.TUTORIAL) return;
         if (!touchpadDragging && !roadTouchActive) return;
 
-        const pos = getCoords(e);
+        let pos;
+        if (e.touches && e.touches.length > 0) {
+            const match = steeringTouchId !== null
+                ? Array.from(e.touches).find(t => t.identifier === steeringTouchId)
+                : e.touches[0];
+            if (!match) return;
+            pos = clientToGameCoords(match.clientX, match.clientY);
+            e.preventDefault?.();
+        } else {
+            pos = getCoords(e);
+        }
+
         if (touchpadDragging) {
-            const wheelCenterX = 690 + (GAME.w - 690 - 10) / 2 - 10;
-            const wheelCenterY = 500;
+            const wheelCenterX = 850;
+            const wheelCenterY = 416;
             const dx = pos.x - wheelCenterX;
             const dy = pos.y - wheelCenterY;
 
@@ -710,11 +830,19 @@ async function initGame() {
     /**
      * Resets touchpad and direct touch states on pointer release.
      *
+     * @param {MouseEvent | TouchEvent} [e]
      * @returns {void}
      */
-    const onPointerUp = () => {
+    const onPointerUp = (e) => {
+        if (e && e.changedTouches && steeringTouchId !== null) {
+            const endedSteering = Array.from(e.changedTouches).some(t => t.identifier === steeringTouchId);
+            if (!endedSteering && e.touches && e.touches.length > 0) {
+                return;
+            }
+        }
         touchpadDragging = false;
         roadTouchActive = false;
+        steeringTouchId = null;
         if (HUD_CONTROLLER) {
             HUD_CONTROLLER.touchpadActive = false;
             HUD_CONTROLLER.touchAngle = 0;
@@ -728,8 +856,8 @@ async function initGame() {
     canvas.addEventListener('mousedown', onPointerDown);
     canvas.addEventListener('mousemove', onPointerMove);
     window.addEventListener('mouseup', onPointerUp);
-    canvas.addEventListener('touchstart', onPointerDown, { passive: true });
-    canvas.addEventListener('touchmove', onPointerMove, { passive: true });
+    canvas.addEventListener('touchstart', onPointerDown, { passive: false });
+    canvas.addEventListener('touchmove', onPointerMove, { passive: false });
     window.addEventListener('touchend', onPointerUp);
     window.addEventListener('touchcancel', onPointerUp);
 
@@ -1316,7 +1444,11 @@ async function initGame() {
                 return;
             }
 
-            // Check left power buttons clicks
+            // Check left power buttons clicks (skip if already triggered by mousedown/touchstart for this tap)
+            if (skipNextClickPower) {
+                skipNextClickPower = false;
+                if (x >= 0 && x <= 105) return;
+            }
             if (triggerPowerAt(x, y)) return;
         }
     };

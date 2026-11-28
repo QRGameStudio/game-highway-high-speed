@@ -17,6 +17,7 @@
  * @property {() => void} [onGarage] Callback to open garage vehicle selector
  * @property {() => void} [onTutorial] Callback to start guided tutorial
  * @property {() => void} [onTrophies] Callback to view achievements screen
+ * @property {() => void} [onToggleFullscreen] Callback to toggle fullscreen mode
  */
 
 class MainMenu extends UIView {
@@ -27,14 +28,59 @@ class MainMenu extends UIView {
     constructor(game, callbacks = {}) {
         super(game, callbacks);
         /** @type {MenuButton[]} */
-        // Authentic button layout matching room_main_menu_future.room.gmx (x=600 column)
+        // Authentic button layout matching room_main_menu_future.room.gmx (right column, leaving top-right clear for fullscreen button)
         this.allButtons = [
-            { id: 'start', label: 'START', x: 590, y: 20, w: 400, h: 105, color: '#00e5ff' },
-            { id: 'garage', label: 'GARAGE', x: 590, y: 140, w: 400, h: 105, color: '#ffb703' },
-            { id: 'tutorial', label: 'TUTORIAL', x: 590, y: 260, w: 400, h: 105, color: '#00e676' },
-            { id: 'trophies', label: 'TROPHIES', x: 590, y: 380, w: 400, h: 105, color: '#e040fb' }
+            { id: 'start', label: 'START', x: 580, y: 20, w: 380, h: 105, color: '#00e5ff' },
+            { id: 'garage', label: 'GARAGE', x: 580, y: 140, w: 380, h: 105, color: '#ffb703' },
+            { id: 'tutorial', label: 'TUTORIAL', x: 580, y: 260, w: 380, h: 105, color: '#00e676' },
+            { id: 'trophies', label: 'TROPHIES', x: 580, y: 380, w: 380, h: 105, color: '#e040fb' }
         ];
         this.showWelcomeModal = false;
+    }
+
+    /**
+     * Returns layout bounds for the top-right fullscreen toggle button.
+     *
+     * @returns {{x: number, y: number, w: number, h: number}}
+     */
+    getFullscreenButtonRect() {
+        const w = this.game?.w || 1024;
+        return { x: w - 54, y: 12, w: 42, h: 42 };
+    }
+
+    /**
+     * Checks whether the document is currently in fullscreen mode.
+     *
+     * @returns {boolean}
+     */
+    isFullscreenActive() {
+        if (typeof document === 'undefined') return false;
+        return Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+    }
+
+    /**
+     * Toggles browser fullscreen mode via callback or Document Fullscreen API.
+     *
+     * @returns {void}
+     */
+    toggleFullscreen() {
+        if (typeof this.callbacks?.onToggleFullscreen === 'function') {
+            this.callbacks.onToggleFullscreen();
+            return;
+        }
+        if (typeof document === 'undefined') return;
+        if (this.isFullscreenActive()) {
+            const exit = document.exitFullscreen || document.webkitExitFullscreen;
+            if (typeof exit === 'function') {
+                Promise.resolve(exit.call(document)).catch(() => {});
+            }
+            return;
+        }
+        const target = document.getElementById?.('game-layer') || document.documentElement;
+        const enter = target?.requestFullscreen || target?.webkitRequestFullscreen;
+        if (typeof enter === 'function') {
+            Promise.resolve(enter.call(target)).catch(() => {});
+        }
     }
 
     /**
@@ -52,6 +98,56 @@ class MainMenu extends UIView {
 
     set buttons(val) {
         this.allButtons = val;
+    }
+
+    /**
+     * Draws the top-right fullscreen toggle button.
+     *
+     * @param {CanvasRenderingContext2D} ctx
+     * @returns {void}
+     */
+    drawFullscreenButton(ctx) {
+        const fs = this.getFullscreenButtonRect();
+        const isFs = this.isFullscreenActive();
+
+        ctx.save();
+        ctx.fillStyle = 'rgba(24, 32, 47, 0.92)';
+        ctx.strokeStyle = '#00e5ff';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.roundRect(fs.x, fs.y, fs.w, fs.h, 8);
+        ctx.fill();
+        ctx.stroke();
+
+        const cx = fs.x + fs.w / 2;
+        const cy = fs.y + fs.h / 2;
+        const outer = 10;
+        const arm = 5;
+
+        if (typeof ctx.moveTo === 'function' && typeof ctx.lineTo === 'function') {
+            ctx.strokeStyle = '#00e5ff';
+            ctx.lineWidth = 2.4;
+            ctx.lineCap = 'round';
+            ctx.lineJoin = 'round';
+            ctx.beginPath();
+
+            if (isFs) {
+                // Inward corner brackets (exit fullscreen)
+                const inner = 4;
+                ctx.moveTo(cx - outer, cy - inner); ctx.lineTo(cx - inner, cy - inner); ctx.lineTo(cx - inner, cy - outer);
+                ctx.moveTo(cx + outer, cy - inner); ctx.lineTo(cx + inner, cy - inner); ctx.lineTo(cx + inner, cy - outer);
+                ctx.moveTo(cx - outer, cy + inner); ctx.lineTo(cx - inner, cy + inner); ctx.lineTo(cx - inner, cy + outer);
+                ctx.moveTo(cx + outer, cy + inner); ctx.lineTo(cx + inner, cy + inner); ctx.lineTo(cx + inner, cy + outer);
+            } else {
+                // Outward corner brackets (enter fullscreen)
+                ctx.moveTo(cx - outer, cy - outer + arm); ctx.lineTo(cx - outer, cy - outer); ctx.lineTo(cx - outer + arm, cy - outer);
+                ctx.moveTo(cx + outer - arm, cy - outer); ctx.lineTo(cx + outer, cy - outer); ctx.lineTo(cx + outer, cy - outer + arm);
+                ctx.moveTo(cx - outer, cy + outer - arm); ctx.lineTo(cx - outer, cy + outer); ctx.lineTo(cx - outer + arm, cy + outer);
+                ctx.moveTo(cx + outer - arm, cy + outer); ctx.lineTo(cx + outer, cy + outer); ctx.lineTo(cx + outer, cy + outer - arm);
+            }
+            ctx.stroke();
+        }
+        ctx.restore();
     }
 
     /**
@@ -111,6 +207,9 @@ class MainMenu extends UIView {
             ctx.font = 'bold 24px monospace';
             ctx.fillText(btn.label, cx, cy);
         }
+
+        // 3b. Top-right Fullscreen Toggle Button
+        this.drawFullscreenButton(ctx);
 
         // 4. Welcome Traveler First-Run Modal (if prompted)
         if (this.showWelcomeModal) {
@@ -206,6 +305,14 @@ class MainMenu extends UIView {
                 return;
             }
             return;
+        }
+
+        // Check click on top-right fullscreen toggle button
+        const fsBtn = this.getFullscreenButtonRect();
+        if (this.isPointInRect(x, y, fsBtn.x, fsBtn.y, fsBtn.w, fsBtn.h)) {
+            playSfx('coin');
+            this.toggleFullscreen();
+            return true;
         }
 
         // Check click on money display for lucky coin easter egg
