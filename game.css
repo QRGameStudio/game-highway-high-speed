@@ -1,0 +1,104 @@
+html {
+    padding: 0;
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, monospace, sans-serif;
+    width: 100vw;
+    height: 100vh;
+    background: #0f141d;
+    color: #ffffff;
+    overflow: hidden;
+    user-select: none;
+    -webkit-user-select: none;
+}
+
+body, #game-layer {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    position: relative;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+}
+
+#game-canvas {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    background: #1a1e29;
+    display: block;
+    outline: none;
+}
+
+/* UI Overlays */
+#ui-overlay {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+}
+
+.clickable {
+    pointer-events: auto;
+}
+
+/* Power Buttons on the Left */
+.power-bar {
+    position: absolute;
+    left: 12px;
+    top: 50%;
+    transform: translateY(-50%);
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.power-btn {
+    width: 52px;
+    height: 52px;
+    border-radius: 50%;
+    background: rgba(24, 32, 47, 0.85);
+    border: 2px solid #00e5ff;
+    color: #ffffff;
+    font-size: 20px;
+    font-weight: bold;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    box-shadow: 0 0 10px rgba(0, 229, 255, 0.3);
+    transition: all 0.15s ease;
+}
+
+.power-btn:active {
+    transform: scale(0.92);
+    background: #00e5ff;
+    color: #0f141d;
+}
+
+.power-btn.disabled {
+    opacity: 0.35;
+    border-color: #555555;
+    pointer-events: none;
+}
+
+/* On-Screen Touch Steering on the Right */
+.touch-bar {
+    position: absolute;
+    right: 16px;
+    bottom: 24px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+}
+
+@media only screen and (min-device-width: 900px) {
+    .touch-bar {
+        display: none !important;
+    }
+}
